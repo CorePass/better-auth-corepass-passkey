@@ -661,11 +661,13 @@ export function corepassPasskey(options: CorePassPluginOptions = {}) {
 			BACKED_UP_REQUIRED: BACKED_UP_REQUIRED_ERROR,
 			ENRICHMENT_REQUIRED: ENRICHMENT_REQUIRED_ERROR,
 			EMAIL_TAKEN: { message: 'This email is already linked to another account.', code: 'EMAIL_TAKEN' as const },
+			PASSKEY_ALREADY_BOUND: { message: 'This passkey belongs to another Core ID.', code: 'PASSKEY_ALREADY_BOUND' as const },
 			CORE_ID_NOT_FOUND: { message: 'No account found for this Core ID.', code: 'CORE_ID_NOT_FOUND' as const },
 			RESTORE_CHALLENGE_NOT_FOUND: { message: 'Restore challenge not found.', code: 'RESTORE_CHALLENGE_NOT_FOUND' as const },
 			RESTORE_CHALLENGE_EXPIRED: { message: 'Restore challenge expired.', code: 'RESTORE_CHALLENGE_EXPIRED' as const },
 			RESTORE_CHALLENGE_USED: { message: 'Restore challenge already used.', code: 'RESTORE_CHALLENGE_USED' as const },
-			RESTORE_ALREADY_COMPLETED: { message: 'Restore already completed.', code: 'RESTORE_ALREADY_COMPLETED' as const }
+			RESTORE_ALREADY_COMPLETED: { message: 'Restore already completed.', code: 'RESTORE_ALREADY_COMPLETED' as const },
+			RESTORE_OTHER_BROWSER: { message: 'This restore was started in another browser. Please start it again here.', code: 'RESTORE_OTHER_BROWSER' as const }
 		}
 	};
 }

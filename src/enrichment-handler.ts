@@ -1,7 +1,7 @@
 /**
  * webauthn/data endpoints:
  * - HEAD: only method to verify if /webauthn/data is active. 200 if enrichment flow is available (finalize "after"), 404 if not (e.g. "immediate").
- * - POST: receive data from the application (CorePass) for verification. Ed448 signature, requireEmail/requireO18y/requireO21y/requireKyc and coreId; on failure delete user and sessions. On success store enrichment, update user email and name, passkey name.
+ * - POST: receive data from the application (CorePass) for verification. Ed448 signature, requireEmail/requireO18y/requireO21y/requireKyc and coreId; on failure an unfinished registration is deleted (user, passkeys, sessions), a registered account is left as it is. On success store enrichment, update user email and name, passkey name.
  */
 
 import { validateWalletAddress } from 'blockchain-wallet-validator';
@@ -216,8 +216,24 @@ export function createEnrichmentEndpoint(options: CorePassPluginOptions) {
 			}
 			const userId = (passkey as { userId: string }).userId;
 
+			// A credential id is no secret, so it must not give power over the account behind it:
+			// once a Core ID is bound, only that Core ID may update the profile, and no refused
+			// request may delete anything.
+			const boundProfile = (await adapter.findOne({
+				model: 'corepass_profile',
+				where: [{ field: 'userId', value: userId }]
+			})) as { coreId: string } | null;
+			if (boundProfile && boundProfile.coreId.trim().toLowerCase() !== coreId.trim().toLowerCase()) {
+				throw new APIError('CONFLICT' as 'BAD_REQUEST', {
+					message: 'This passkey belongs to another Core ID.',
+					code: 'PASSKEY_ALREADY_BOUND'
+				});
+			}
+
 			const data = (userData ?? {}) as EnrichmentUserData;
+			/** Refuses the request. An unfinished registration is cleaned up first, so it can be started again. */
 			const failAndClean = async (err: APIError) => {
+				if (boundProfile) throw err;
 				const internal = ctx.context.internalAdapter as unknown as { deleteUser: (id: string) => Promise<unknown>; deleteUserSessions: (userId: string) => Promise<unknown> };
 				try {
 					await internal.deleteUserSessions(userId);
@@ -266,7 +282,8 @@ export function createEnrichmentEndpoint(options: CorePassPluginOptions) {
 				if (Array.isArray(rawAllow) && rawAllow.length > 0) return new Set(rawAllow);
 				return new Set(['mainnet', 'enterprise']);
 			})();
-			const coreValidation = validateWalletAddress(coreIdTrimmed, {
+			// Lower case: the validator recognises only lower-case prefixes, so `AB…` would pass as mainnet.
+			const coreValidation = validateWalletAddress(coreIdTrimmed.toLowerCase(), {
 				network: ['xcb'],
 				testnet: true
 			});
@@ -282,7 +299,7 @@ export function createEnrichmentEndpoint(options: CorePassPluginOptions) {
 			const network: 'mainnet' | 'testnet' | 'enterprise' = isTestnet ? 'testnet' : isEnterprise ? 'enterprise' : 'mainnet';
 			if (!allowedNetworks.has(network)) {
 				await failAndClean(new APIError('BAD_REQUEST', {
-					message: `Must use Core ${network}.`,
+					message: `Must use Core ${[...allowedNetworks].join(' or ')}.`,
 					code: 'CORE_ID_NETWORK_NOT_ALLOWED'
 				}));
 			}
