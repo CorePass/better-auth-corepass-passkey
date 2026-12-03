@@ -8,6 +8,9 @@
  * 3. CorePass: POST /webauthn/restore             → signs { coreId, restoreId, timestamp } with Ed448
  * 4. Backend verifies signature, finds user by coreId, deletes old passkeys + sessions, marks challenge verified
  * 5. Browser:  POST /webauthn/restore/complete    → creates session, sets cookie → user can register new passkey
+ *
+ * Step 5 works only in the browser that made step 1 (signed cookie): the restoreId is in the QR code, so knowing it
+ * proves nothing. It does not stop somebody who starts a restore and gets the owner to scan their QR code.
  */
 
 import { createAuthEndpoint, APIError } from 'better-auth/api';
@@ -27,6 +30,20 @@ const RESTORE_BASE = '/webauthn/restore';
 const DEFAULT_CHALLENGE_EXPIRY_MS = 300_000; // 5 minutes
 const DEFAULT_TIMESTAMP_WINDOW_MS = 600_000;
 
+type CookieContext = {
+	context: {
+		createAuthCookie: (
+			name: string,
+			attributes?: { maxAge?: number }
+		) => { name: string; attributes: Record<string, unknown> };
+	};
+};
+
+/** One cookie per restore, so a restore in a second tab doesn't break the first. */
+function restoreCookie(ctx: CookieContext, restoreId: string, maxAge?: number) {
+	return ctx.context.createAuthCookie(`corepass_restore_${restoreId}`, { maxAge });
+}
+
 type Adapter = {
 	findOne: (arg: { model: string; where: { field: string; value: unknown }[] }) => Promise<unknown>;
 	update: (arg: {
@@ -43,11 +60,7 @@ type InternalAdapterDeleteUserSessions = {
 };
 
 type InternalAdapterCreateSession = {
-	createSession: (
-		userId: string,
-		request?: Request,
-		dontRememberMe?: boolean
-	) => Promise<unknown>;
+	createSession: (userId: string) => Promise<unknown>;
 	deleteUserSessions: (userId: string) => Promise<unknown>;
 };
 
@@ -88,6 +101,9 @@ export function createRestoreInitEndpoint(options: CorePassPluginOptions) {
 			if (!restoreId) {
 				throw new APIError('INTERNAL_SERVER_ERROR', { message: 'Failed to create restore challenge.' });
 			}
+
+			const cookie = restoreCookie(ctx as unknown as CookieContext, restoreId, Math.floor(expiryMs / 1000));
+			await ctx.setSignedCookie(cookie.name, restoreId, ctx.context.secret, cookie.attributes);
 
 			return ctx.json({
 				restoreId,
@@ -333,6 +349,14 @@ export function createRestoreCompleteEndpoint(_options: CorePassPluginOptions) {
 				throw new APIError('BAD_REQUEST', { message: 'restoreId is required.' });
 			}
 
+			const cookie = restoreCookie(ctx as unknown as CookieContext, restoreId);
+			if ((await ctx.getSignedCookie(cookie.name, ctx.context.secret)) !== restoreId) {
+				throw new APIError('FORBIDDEN', {
+					message: 'This restore was started in another browser. Please start it again here.',
+					code: 'RESTORE_OTHER_BROWSER'
+				});
+			}
+
 			const adapter = ctx.context.adapter as Adapter;
 			const challenge = await adapter.findOne({
 				model: 'restore_challenge',
@@ -402,7 +426,7 @@ export function createRestoreCompleteEndpoint(_options: CorePassPluginOptions) {
 			const internal = ctx.context.internalAdapter as unknown as InternalAdapterCreateSession;
 			let sessionRecord: unknown;
 			try {
-				sessionRecord = await internal.createSession(ch.userId, ctx.request);
+				sessionRecord = await internal.createSession(ch.userId);
 			} catch (err) {
 				// Revert to verified so the browser can retry /complete
 				await adapter.update({
@@ -415,6 +439,8 @@ export function createRestoreCompleteEndpoint(_options: CorePassPluginOptions) {
 					message: 'Failed to create session. Please try again.'
 				});
 			}
+
+			ctx.setCookie(cookie.name, '', { ...cookie.attributes, maxAge: 0 });
 
 			// Set session cookie so the browser is authenticated
 			if (sessionRecord) {
